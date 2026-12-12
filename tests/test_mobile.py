@@ -3,8 +3,12 @@ from playwright.sync_api import expect
 
 
 @pytest.fixture
-def mobile(browser):
-    context = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+def mobile(browser, browser_name):
+    # Firefox has no mobile emulation (isMobile); it still gets a phone-sized touch viewport.
+    options = {"viewport": {"width": 390, "height": 844}, "has_touch": True}
+    if browser_name != "firefox":
+        options["is_mobile"] = True
+    context = browser.new_context(**options)
     yield context.new_page()
     context.close()
 
