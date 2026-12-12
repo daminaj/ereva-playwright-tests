@@ -1,0 +1,81 @@
+name: UI tests (Playwright)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 5 * * *"   # nightly, 06:30 Lagos
+  workflow_dispatch:
+
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EREVA_STOREFRONT_URL: ${{ vars.EREVA_STOREFRONT_URL }}
+  EREVA_API_URL: ${{ vars.EREVA_API_URL }}
+  EREVA_SUPABASE_URL: ${{ vars.EREVA_SUPABASE_URL }}
+  EREVA_SUPABASE_ANON_KEY: ${{ vars.EREVA_SUPABASE_ANON_KEY }}
+  EREVA_CUSTOMER_EMAIL: ${{ secrets.EREVA_CUSTOMER_EMAIL }}
+  EREVA_CUSTOMER_PASSWORD: ${{ secrets.EREVA_CUSTOMER_PASSWORD }}
+  EREVA_ORGANIZER_EMAIL: ${{ secrets.EREVA_ORGANIZER_EMAIL }}
+  EREVA_ORGANIZER_PASSWORD: ${{ secrets.EREVA_ORGANIZER_PASSWORD }}
+
+jobs:
+  test:
+    name: ${{ matrix.browser }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ github.event_name == 'pull_request' && fromJSON('["chromium"]') || fromJSON('["chromium","firefox","webkit"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Wake the staging API
+        run: curl -sf --retry 6 --retry-delay 10 --retry-all-errors "$EREVA_API_URL/health"
+      - name: Run tests
+        run: |
+          MARK=${{ github.event_name == 'pull_request' && '-m smoke' || '' }}
+          pytest $MARK --browser ${{ matrix.browser }} -n 4 \
+            --html=reports/${{ matrix.browser }}.html --self-contained-html \
+            --junitxml=reports/junit-${{ matrix.browser }}.xml --alluredir=allure-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ matrix.browser }}
+          path: |
+            reports/
+            test-results/
+            allure-results/
+
+  publish:
+    name: Publish Allure report to GitHub Pages
+    if: github.ref == 'refs/heads/main' && always()
+    needs: test
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: report-*, merge-multiple: true, path: results }
+      - uses: simple-elf/allure-report-action@v1.11
+        with: { allure_results: results/allure-results, allure_report: site }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - uses: actions/deploy-pages@v4
+
+  cleanup:
+    if: always()
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install requests python-dotenv && python utils/cleanup_test_data.py
